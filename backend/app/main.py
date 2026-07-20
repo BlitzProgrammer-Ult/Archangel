@@ -1,4 +1,4 @@
-﻿"""Aegis API application entry point."""
+﻿"""Archangel application entry point."""
 
 from fastapi import FastAPI
 

@@ -9,5 +9,5 @@ router = APIRouter(tags=["health"])
 def health_check() -> dict[str, str]:
     return {
         "status": "healthy",
-        "service": "Aegis API",
+        "service": "Archangel",
     }

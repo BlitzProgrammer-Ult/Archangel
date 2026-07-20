@@ -1,0 +1,26 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: archangel-postgres
+
+    environment:
+      POSTGRES_USER: archangel
+      POSTGRES_PASSWORD: changeme
+      POSTGRES_DB: archangel
+
+    ports:
+      - "5432:5432"
+
+    volumes:
+      - archangel_pgdata:/var/lib/postgresql/data
+
+    restart: unless-stopped
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U archangel -d archangel"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  archangel_pgdata:

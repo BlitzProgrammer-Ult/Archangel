@@ -1,6 +1,6 @@
-﻿# Aegis
+﻿# Archangel
 
-A full-stack project with a Python backend, JavaScript frontend, and agent service.
+Archangel is a full-stack cybersecurity monitoring platform featuring a FastAPI backend, React frontend, endpoint agent, and real-time threat detection.
 
 ## Structure
 

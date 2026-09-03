@@ -1,0 +1,27 @@
+"""Pydantic schemas for endpoint API data."""
+
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict
+
+
+class EndpointCreate(BaseModel):
+    """Data required to register a new endpoint."""
+
+    hostname: str
+    operating_system: str
+    agent_version: str
+    status: str = "offline"
+
+
+class EndpointRead(BaseModel):
+    """Endpoint data returned by the API."""
+
+    id: int
+    hostname: str
+    operating_system: str
+    agent_version: str
+    status: str
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)

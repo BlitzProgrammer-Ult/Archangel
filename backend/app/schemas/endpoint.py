@@ -23,5 +23,6 @@ class EndpointRead(BaseModel):
     agent_version: str
     status: str
     created_at: datetime
+    last_seen: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)

@@ -1,8 +1,9 @@
 """Database model for monitored endpoints."""
 
+import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, String, func
+from sqlalchemy import DateTime, String, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.base import Base
@@ -14,9 +15,26 @@ class Endpoint(Base):
     __tablename__ = "endpoints"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    hostname: Mapped[str] = mapped_column(String(255), nullable=False)
-    operating_system: Mapped[str] = mapped_column(String(100), nullable=False)
-    agent_version: Mapped[str] = mapped_column(String(50), nullable=False)
+
+    agent_uuid: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        unique=True,
+        nullable=False,
+        default=uuid.uuid4,
+    )
+
+    hostname: Mapped[str] = mapped_column(
+        String(255), nullable=False
+    )
+
+    operating_system: Mapped[str] = mapped_column(
+        String(100), nullable=False
+    )
+
+    agent_version: Mapped[str] = mapped_column(
+        String(50), nullable=False
+    )
+
     status: Mapped[str] = mapped_column(
         String(50),
         nullable=False,

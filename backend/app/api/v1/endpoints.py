@@ -1,3 +1,4 @@
+
 """API routes for monitored endpoints."""
 
 from datetime import datetime, timezone
@@ -9,21 +10,21 @@ from sqlalchemy.orm import Session
 from app.database.session import get_db
 from app.models.endpoint import Endpoint
 from app.schemas.endpoint import EndpointCreate, EndpointRead
-from app.services.endpoint_monitor import get_endpoint_status
 
 
 router = APIRouter(prefix="/endpoints", tags=["endpoints"])
 
 
 def serialize_endpoint(endpoint: Endpoint) -> EndpointRead:
-    """Return endpoint information with its calculated status."""
+    """Convert a database endpoint into an API response."""
 
     return EndpointRead(
         id=endpoint.id,
+        agent_uuid=endpoint.agent_uuid,
         hostname=endpoint.hostname,
         operating_system=endpoint.operating_system,
         agent_version=endpoint.agent_version,
-        status=get_endpoint_status(endpoint),
+        status=endpoint.status,
         created_at=endpoint.created_at,
         last_seen=endpoint.last_seen,
     )
@@ -38,13 +39,23 @@ def create_endpoint(
     endpoint_data: EndpointCreate,
     db: Session = Depends(get_db),
 ) -> EndpointRead:
-    """Register a new monitored endpoint."""
+    """Register a monitored endpoint."""
+
+    statement = select(Endpoint).where(
+        Endpoint.agent_uuid == endpoint_data.agent_uuid
+    )
+
+    endpoint = db.scalar(statement)
+
+    if endpoint is not None:
+        return serialize_endpoint(endpoint)
 
     endpoint = Endpoint(
+        agent_uuid=endpoint_data.agent_uuid,
         hostname=endpoint_data.hostname,
         operating_system=endpoint_data.operating_system,
         agent_version=endpoint_data.agent_version,
-        status="offline",
+        status=endpoint_data.status,
     )
 
     db.add(endpoint)
@@ -58,9 +69,10 @@ def create_endpoint(
 def list_endpoints(
     db: Session = Depends(get_db),
 ) -> list[EndpointRead]:
-    """Return all registered endpoints with current status."""
+    """Return all registered endpoints."""
 
     statement = select(Endpoint).order_by(Endpoint.id)
+
     endpoints = db.scalars(statement).all()
 
     return [serialize_endpoint(endpoint) for endpoint in endpoints]
@@ -71,7 +83,7 @@ def get_endpoint(
     endpoint_id: int,
     db: Session = Depends(get_db),
 ) -> EndpointRead:
-    """Return one endpoint with its current status."""
+    """Return one endpoint by its ID."""
 
     endpoint = db.get(Endpoint, endpoint_id)
 
@@ -92,7 +104,7 @@ def endpoint_heartbeat(
     endpoint_id: int,
     db: Session = Depends(get_db),
 ) -> EndpointRead:
-    """Record a heartbeat from a monitored endpoint."""
+    """Update an endpoint's heartbeat and online status."""
 
     endpoint = db.get(Endpoint, endpoint_id)
 

@@ -1,26 +1,35 @@
-"""Endpoint heartbeat monitoring logic."""
-
 from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
 
 from app.models.endpoint import Endpoint
 
 
-HEARTBEAT_TIMEOUT = timedelta(seconds=180)
+OFFLINE_TIMEOUT_SECONDS = 180
 
 
-def get_endpoint_status(endpoint: Endpoint) -> str:
-    """Determine endpoint status using its last heartbeat."""
+def mark_stale_endpoints_offline(db: Session) -> int:
+    cutoff = datetime.now(timezone.utc) - timedelta(
+        seconds=OFFLINE_TIMEOUT_SECONDS
+    )
 
-    if endpoint.last_seen is None:
-        return "offline"
+    result = db.execute(
+        update(Endpoint)
+        .where(Endpoint.status == "online")
+        .where(
+            (Endpoint.last_seen < cutoff)
+            | (Endpoint.last_seen.is_(None))
+        )
+        .values(status="offline")
+        .execution_options(synchronize_session=False)
+    )
 
-    now = datetime.now(timezone.utc)
-    last_seen = endpoint.last_seen
+    db.commit()
+    return result.rowcount
 
-    if last_seen.tzinfo is None:
-        last_seen = last_seen.replace(tzinfo=timezone.utc)
 
-    if now - last_seen > HEARTBEAT_TIMEOUT:
-        return "offline"
-
-    return "online"
+def get_online_endpoints(db: Session):
+    return db.scalars(
+        select(Endpoint).where(Endpoint.status == "online")
+    ).all()

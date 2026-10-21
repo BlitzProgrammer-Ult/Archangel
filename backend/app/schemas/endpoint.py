@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict
 class EndpointCreate(BaseModel):
     """Data required to register a new endpoint."""
 
+    agent_uuid: uuid.UUID
     hostname: str
     operating_system: str
     agent_version: str

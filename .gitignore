@@ -22,3 +22,8 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Archangel agent local state
+agent/event_checkpoint.json
+agent/agent_identity.json
+agent/*.tmp

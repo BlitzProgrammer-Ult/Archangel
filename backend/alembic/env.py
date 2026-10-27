@@ -8,6 +8,7 @@ from sqlalchemy import engine_from_config, pool
 from app.core.config import settings
 from app.database.base import Base
 import app.models.security_event
+import app.models.alert
 from app.models.endpoint import Endpoint
 
 config = context.config

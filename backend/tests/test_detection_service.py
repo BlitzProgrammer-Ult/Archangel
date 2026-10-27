@@ -1,0 +1,152 @@
+
+"""PostgreSQL integration tests for Archangel detection services."""
+
+import unittest
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+
+from app.database.session import SessionLocal
+from app.models.alert import Alert
+from app.models.endpoint import Endpoint
+from app.models.security_event import SecurityEvent
+from app.services.detection_service import evaluate_endpoint_events
+
+
+class DetectionServiceTests(unittest.TestCase):
+
+    def setUp(self):
+        """Create test data inside an uncommitted transaction."""
+
+        self.db = SessionLocal()
+        self.now = datetime.now(timezone.utc)
+
+        try:
+            self.endpoint = Endpoint(
+                agent_uuid=uuid.uuid4(),
+                hostname="Archangel-Test-Endpoint",
+                operating_system="Windows Test",
+                agent_version="0.1.0",
+                status="offline",
+            )
+
+            self.db.add(self.endpoint)
+            self.db.flush()
+
+        except Exception:
+            self.db.rollback()
+            self.db.close()
+            raise
+
+    def tearDown(self):
+        """Discard all database changes made by the test."""
+
+        self.db.rollback()
+        self.db.close()
+
+    def add_errors(self, count, minutes_ago=1):
+        """Insert synthetic application errors."""
+
+        for _ in range(count):
+            self.db.add(
+                SecurityEvent(
+                    endpoint_id=self.endpoint.id,
+                    event_type="application_error",
+                    severity="high",
+                    source="Archangel Integration Test",
+                    message="Synthetic application error",
+                    timestamp=self.now - timedelta(
+                        minutes=minutes_ago
+                    ),
+                )
+            )
+
+        self.db.flush()
+
+    def get_alerts(self):
+        return self.db.scalars(
+            select(Alert).where(
+                Alert.endpoint_id == self.endpoint.id
+            )
+        ).all()
+
+    def test_five_errors_create_alert(self):
+        self.add_errors(5)
+
+        result = evaluate_endpoint_events(
+            self.db,
+            endpoint_id=self.endpoint.id,
+            now=self.now,
+        )
+
+        self.assertIsNotNone(result)
+
+        alert, created = result
+
+        self.assertTrue(created)
+        self.assertEqual(alert.rule_id, "APP_ERROR_BURST")
+        self.assertEqual(alert.event_count, 5)
+        self.assertEqual(len(self.get_alerts()), 1)
+
+    def test_four_errors_do_not_create_alert(self):
+        self.add_errors(4)
+
+        result = evaluate_endpoint_events(
+            self.db,
+            endpoint_id=self.endpoint.id,
+            now=self.now,
+        )
+
+        self.assertIsNone(result)
+        self.assertEqual(len(self.get_alerts()), 0)
+
+    def test_old_errors_do_not_create_alert(self):
+        self.add_errors(5, minutes_ago=10)
+
+        result = evaluate_endpoint_events(
+            self.db,
+            endpoint_id=self.endpoint.id,
+            now=self.now,
+        )
+
+        self.assertIsNone(result)
+        self.assertEqual(len(self.get_alerts()), 0)
+
+    def test_repeated_detection_updates_alert(self):
+        self.add_errors(5)
+
+        first_alert, first_created = evaluate_endpoint_events(
+            self.db,
+            endpoint_id=self.endpoint.id,
+            now=self.now,
+        )
+
+        self.assertTrue(first_created)
+
+        self.db.add(
+            SecurityEvent(
+                endpoint_id=self.endpoint.id,
+                event_type="application_error",
+                severity="high",
+                source="Archangel Integration Test",
+                message="Additional synthetic error",
+                timestamp=self.now + timedelta(seconds=1),
+            )
+        )
+        self.db.flush()
+
+        second_alert, second_created = evaluate_endpoint_events(
+            self.db,
+            endpoint_id=self.endpoint.id,
+            now=self.now + timedelta(seconds=2),
+        )
+
+        self.assertFalse(second_created)
+        self.assertEqual(first_alert.id, second_alert.id)
+        self.assertEqual(second_alert.event_count, 6)
+        self.assertEqual(len(self.get_alerts()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -25,6 +25,24 @@ class DetectionResult:
     message: str
 
 
+def get_event_time(event: EventLike) -> datetime:
+    """Get the best available timestamp for an event.
+
+    Prefer the original event occurrence time.
+    Fall back to timestamp for older test fixtures.
+
+    The database detection service will separately exclude
+    legacy events that have no original occurrence time.
+    """
+
+    occurred_at = getattr(event, "occurred_at", None)
+
+    if occurred_at is not None:
+        return occurred_at
+
+    return event.timestamp
+
+
 def detect_application_error_burst(
     events: Iterable[EventLike],
     endpoint_id: int,
@@ -40,10 +58,18 @@ def detect_application_error_burst(
     if window_minutes < 1:
         raise ValueError("Window must be at least 1 minute")
 
-    current_time = now or datetime.now(timezone.utc)
+    current_time = (
+        now if now is not None
+        else datetime.now(timezone.utc)
+    )
 
-    if current_time.tzinfo is None:
-        raise ValueError("Current time must be timezone-aware")
+    if (
+        current_time.tzinfo is None
+        or current_time.utcoffset() is None
+    ):
+        raise ValueError(
+            "Current time must be timezone-aware"
+        )
 
     window_start = current_time - timedelta(
         minutes=window_minutes
@@ -52,16 +78,27 @@ def detect_application_error_burst(
     error_count = 0
 
     for event in events:
+
+        # Ignore events from other endpoints.
         if event.endpoint_id != endpoint_id:
             continue
 
+        # This rule only detects application errors.
         if event.event_type != "application_error":
             continue
 
-        if event.timestamp.tzinfo is None:
-            raise ValueError("Event timestamp must be timezone-aware")
+        event_time = get_event_time(event)
 
-        if window_start <= event.timestamp <= current_time:
+        if (
+            event_time.tzinfo is None
+            or event_time.utcoffset() is None
+        ):
+            raise ValueError(
+                "Event timestamp must be timezone-aware"
+            )
+
+        # Compare actual event time against the detection window.
+        if window_start <= event_time <= current_time:
             error_count += 1
 
     if error_count < threshold:

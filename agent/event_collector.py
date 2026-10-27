@@ -1,6 +1,8 @@
 
 """Read Windows Application errors and warnings for Archangel."""
 
+from datetime import timezone
+
 import win32evtlog
 
 # Support both direct execution and package imports.
@@ -92,8 +94,17 @@ def collect_application_events(last_record_number=None, max_records=100):
                         record.EventType
                     ]
 
+                    # Windows provides a local-time timestamp.
+                    # Convert it into timezone-aware UTC.
+                    occurred_at = (
+                        record.TimeGenerated
+                        .astimezone(timezone.utc)
+                        .isoformat()
+                    )
+
                     events.append({
                         "record_number": number,
+                        "occurred_at": occurred_at,
                         "event_type": event_type,
                         "severity": severity,
                         "source": str(record.SourceName)[:100],

@@ -22,6 +22,9 @@ def evaluate_endpoint_events(
 ):
     """Evaluate recent application errors for one endpoint.
 
+    Only events with original occurrence timestamps are eligible
+    for automatic detection.
+
     Returns (alert, created) when detection succeeds,
     or None when no detection occurs.
 
@@ -42,22 +45,29 @@ def evaluate_endpoint_events(
         else datetime.now(timezone.utc)
     )
 
-    if current_time.tzinfo is None:
-        raise ValueError("Current time must be timezone-aware")
+    if (
+        current_time.tzinfo is None
+        or current_time.utcoffset() is None
+    ):
+        raise ValueError(
+            "Current time must be timezone-aware"
+        )
 
     window_start = current_time - timedelta(
         minutes=window_minutes
     )
 
+    # Query actual event occurrence times, not ingestion times.
     statement = (
         select(SecurityEvent)
         .where(
             SecurityEvent.endpoint_id == endpoint_id,
             SecurityEvent.event_type == "application_error",
-            SecurityEvent.timestamp >= window_start,
-            SecurityEvent.timestamp <= current_time,
+            SecurityEvent.occurred_at.is_not(None),
+            SecurityEvent.occurred_at >= window_start,
+            SecurityEvent.occurred_at <= current_time,
         )
-        .order_by(SecurityEvent.timestamp)
+        .order_by(SecurityEvent.occurred_at)
     )
 
     events = db.scalars(statement).all()

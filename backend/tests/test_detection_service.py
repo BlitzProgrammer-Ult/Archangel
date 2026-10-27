@@ -18,11 +18,11 @@ class DetectionServiceTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        """Close pooled PostgreSQL connections after all tests."""
+        """Close pooled PostgreSQL connections after testing."""
         engine.dispose()
 
     def setUp(self):
-        """Create test data inside an uncommitted transaction."""
+        """Create an isolated test endpoint in a transaction."""
 
         self.db = SessionLocal()
         self.now = datetime.now(timezone.utc)
@@ -45,15 +45,28 @@ class DetectionServiceTests(unittest.TestCase):
             raise
 
     def tearDown(self):
-        """Discard all database changes made by the test."""
+        """Roll back test data and close the session."""
 
         self.db.rollback()
         self.db.close()
 
-    def add_errors(self, count, minutes_ago=1):
-        """Insert synthetic application errors."""
+    def add_errors(
+        self,
+        count,
+        minutes_ago=1,
+        include_occurrence=True,
+    ):
+        """Insert synthetic Windows application errors."""
 
         for _ in range(count):
+
+            occurred_at = None
+
+            if include_occurrence:
+                occurred_at = self.now - timedelta(
+                    minutes=minutes_ago
+                )
+
             self.db.add(
                 SecurityEvent(
                     endpoint_id=self.endpoint.id,
@@ -61,16 +74,19 @@ class DetectionServiceTests(unittest.TestCase):
                     severity="high",
                     source="Archangel Integration Test",
                     message="Synthetic application error",
-                    timestamp=self.now - timedelta(
-                        minutes=minutes_ago
-                    ),
+
+                    # Simulate ingestion happening now.
+                    timestamp=self.now,
+
+                    # Original Windows event timestamp.
+                    occurred_at=occurred_at,
                 )
             )
 
         self.db.flush()
 
     def get_alerts(self):
-        """Retrieve alerts created for the test endpoint."""
+        """Return alerts associated with this test endpoint."""
 
         return self.db.scalars(
             select(Alert).where(
@@ -99,7 +115,7 @@ class DetectionServiceTests(unittest.TestCase):
         self.assertEqual(len(self.get_alerts()), 1)
 
     def test_four_errors_do_not_create_alert(self):
-        """Four errors should not reach the detection threshold."""
+        """Four errors should not trigger detection."""
 
         self.add_errors(4)
 
@@ -113,9 +129,46 @@ class DetectionServiceTests(unittest.TestCase):
         self.assertEqual(len(self.get_alerts()), 0)
 
     def test_old_errors_do_not_create_alert(self):
-        """Events outside the detection window should be ignored."""
+        """Historical errors received today must not trigger."""
 
-        self.add_errors(5, minutes_ago=10)
+        self.add_errors(
+            count=5,
+            minutes_ago=10,
+        )
+
+        result = evaluate_endpoint_events(
+            self.db,
+            endpoint_id=self.endpoint.id,
+            now=self.now,
+        )
+
+        self.assertIsNone(result)
+        self.assertEqual(len(self.get_alerts()), 0)
+
+    def test_legacy_events_do_not_create_alert(self):
+        """Events without occurred_at must be excluded."""
+
+        self.add_errors(
+            count=5,
+            include_occurrence=False,
+        )
+
+        result = evaluate_endpoint_events(
+            self.db,
+            endpoint_id=self.endpoint.id,
+            now=self.now,
+        )
+
+        self.assertIsNone(result)
+        self.assertEqual(len(self.get_alerts()), 0)
+
+    def test_historical_backlog_does_not_trigger(self):
+        """Old events uploaded together should not look recent."""
+
+        self.add_errors(
+            count=20,
+            minutes_ago=60 * 24 * 30,
+        )
 
         result = evaluate_endpoint_events(
             self.db,
@@ -127,7 +180,7 @@ class DetectionServiceTests(unittest.TestCase):
         self.assertEqual(len(self.get_alerts()), 0)
 
     def test_repeated_detection_updates_alert(self):
-        """Repeated detection should update the existing open alert."""
+        """A repeated detection should reuse an existing alert."""
 
         self.add_errors(5)
 
@@ -147,6 +200,7 @@ class DetectionServiceTests(unittest.TestCase):
                 source="Archangel Integration Test",
                 message="Additional synthetic error",
                 timestamp=self.now + timedelta(seconds=1),
+                occurred_at=self.now + timedelta(seconds=1),
             )
         )
 

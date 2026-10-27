@@ -102,6 +102,9 @@ def process_events():
             "severity": event["severity"],
             "source": event["source"],
             "message": event["message"],
+
+            # Original Windows event time in UTC.
+            "occurred_at": event["occurred_at"],
         }
 
         # A successful API response confirms the backend
@@ -154,6 +157,7 @@ def main():
     print(f"Hostname: {endpoint['hostname']}")
     print(f"Heartbeat interval: {HEARTBEAT_INTERVAL} seconds")
     print("Windows Application Event Monitoring Enabled")
+    print("Original Event Timestamp Collection Enabled")
     print("Press Ctrl+C to stop.\n")
 
     try:

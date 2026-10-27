@@ -17,6 +17,8 @@ from app.database.base import Base
 
 
 class SecurityEvent(Base):
+    """Represents a security event collected by Archangel."""
+
     __tablename__ = "security_events"
 
     __table_args__ = (
@@ -70,8 +72,16 @@ class SecurityEvent(Base):
         nullable=False,
     )
 
+    # Time when Archangel stored the event.
     timestamp: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
+    )
+
+    # Original time when the event occurred on the endpoint.
+    # Nullable to preserve previously collected events.
+    occurred_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
     )

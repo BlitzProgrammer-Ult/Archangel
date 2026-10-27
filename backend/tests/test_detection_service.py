@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
-from app.database.session import SessionLocal
+from app.database.session import SessionLocal, engine
 from app.models.alert import Alert
 from app.models.endpoint import Endpoint
 from app.models.security_event import SecurityEvent
@@ -15,6 +15,11 @@ from app.services.detection_service import evaluate_endpoint_events
 
 
 class DetectionServiceTests(unittest.TestCase):
+
+    @classmethod
+    def tearDownClass(cls):
+        """Close pooled PostgreSQL connections after all tests."""
+        engine.dispose()
 
     def setUp(self):
         """Create test data inside an uncommitted transaction."""
@@ -65,6 +70,8 @@ class DetectionServiceTests(unittest.TestCase):
         self.db.flush()
 
     def get_alerts(self):
+        """Retrieve alerts created for the test endpoint."""
+
         return self.db.scalars(
             select(Alert).where(
                 Alert.endpoint_id == self.endpoint.id
@@ -72,6 +79,8 @@ class DetectionServiceTests(unittest.TestCase):
         ).all()
 
     def test_five_errors_create_alert(self):
+        """Five recent errors should generate an alert."""
+
         self.add_errors(5)
 
         result = evaluate_endpoint_events(
@@ -90,6 +99,8 @@ class DetectionServiceTests(unittest.TestCase):
         self.assertEqual(len(self.get_alerts()), 1)
 
     def test_four_errors_do_not_create_alert(self):
+        """Four errors should not reach the detection threshold."""
+
         self.add_errors(4)
 
         result = evaluate_endpoint_events(
@@ -102,6 +113,8 @@ class DetectionServiceTests(unittest.TestCase):
         self.assertEqual(len(self.get_alerts()), 0)
 
     def test_old_errors_do_not_create_alert(self):
+        """Events outside the detection window should be ignored."""
+
         self.add_errors(5, minutes_ago=10)
 
         result = evaluate_endpoint_events(
@@ -114,6 +127,8 @@ class DetectionServiceTests(unittest.TestCase):
         self.assertEqual(len(self.get_alerts()), 0)
 
     def test_repeated_detection_updates_alert(self):
+        """Repeated detection should update the existing open alert."""
+
         self.add_errors(5)
 
         first_alert, first_created = evaluate_endpoint_events(
@@ -134,6 +149,7 @@ class DetectionServiceTests(unittest.TestCase):
                 timestamp=self.now + timedelta(seconds=1),
             )
         )
+
         self.db.flush()
 
         second_alert, second_created = evaluate_endpoint_events(

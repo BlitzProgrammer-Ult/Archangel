@@ -66,14 +66,12 @@ class EventCreate(BaseModel):
         max_length=4096,
     )
 
-    # Original time the event occurred on the endpoint.
-    # Optional for compatibility with older agents.
     occurred_at: datetime | None = None
 
     @field_validator("occurred_at")
     @classmethod
     def validate_occurrence_time(cls, value):
-        """Require timezone-aware occurrence timestamps."""
+        """Require timezone-aware original timestamps."""
 
         if value is not None:
             if (
@@ -88,7 +86,7 @@ class EventCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_record_identity(self):
-        """Require both Windows record identity fields together."""
+        """Require Windows record identity fields together."""
 
         if (self.log_name is None) != (
             self.record_number is None
@@ -106,8 +104,6 @@ class EventRead(EventCreate):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-
-    # Time when Archangel stored the event.
     timestamp: datetime
 
 
@@ -133,11 +129,7 @@ def should_evaluate_detection(
     event: EventCreate,
     now: datetime,
 ) -> bool:
-    """Determine whether an incoming event needs evaluation.
-
-    Only newly received application errors with an original
-    occurrence timestamp inside the detection window qualify.
-    """
+    """Only evaluate recent application errors."""
 
     if event.event_type != "application_error":
         return False
@@ -152,6 +144,24 @@ def should_evaluate_detection(
     return window_start <= event.occurred_at <= now
 
 
+def lock_endpoint(db: Session, endpoint_id: int):
+    """Serialize event ingestion for a single endpoint.
+
+    PostgreSQL holds this row lock until the transaction
+    commits or rolls back.
+
+    Requests for the same endpoint wait for the lock.
+    """
+
+    statement = (
+        select(Endpoint)
+        .where(Endpoint.id == endpoint_id)
+        .with_for_update()
+    )
+
+    return db.scalar(statement)
+
+
 @router.post(
     "",
     response_model=EventRead,
@@ -162,13 +172,18 @@ def create_event(
     response: Response,
     db: Session = Depends(get_db),
 ):
-    """Store an event and evaluate applicable detection rules.
+    """Store events and evaluate detection atomically.
 
-    The event and any generated alert are committed together.
-    Duplicate Windows records are returned without reprocessing.
+    Concurrent requests for the same endpoint are serialized
+    using a PostgreSQL row-level lock.
     """
 
-    endpoint = db.get(Endpoint, event.endpoint_id)
+    # Acquire the endpoint lock BEFORE checking duplicates
+    # or evaluating security rules.
+    endpoint = lock_endpoint(
+        db=db,
+        endpoint_id=event.endpoint_id,
+    )
 
     if endpoint is None:
         raise HTTPException(
@@ -187,8 +202,7 @@ def create_event(
     try:
         db.add(new_event)
 
-        # Make the new event visible to the detection query
-        # before committing the database transaction.
+        # Make the event visible to our detection query.
         db.flush()
 
         now = datetime.now(timezone.utc)
@@ -201,13 +215,14 @@ def create_event(
                 window_minutes=DETECTION_WINDOW_MINUTES,
             )
 
-        # Commit the event and any alert together.
+        # Commit the event and resulting alert together.
+        # The endpoint lock is released on commit.
         db.commit()
 
     except IntegrityError:
         db.rollback()
 
-        # Another request may have inserted this event first.
+        # Handle duplicate insertion attempts safely.
         existing_event = find_existing_event(db, event)
 
         if existing_event is not None:
@@ -220,7 +235,6 @@ def create_event(
         )
 
     except Exception:
-        # Do not leave a partially completed transaction.
         db.rollback()
         raise
 
@@ -280,7 +294,7 @@ def get_event(
     event_id: int,
     db: Session = Depends(get_db),
 ):
-    """Retrieve one security event."""
+    """Retrieve a single security event."""
 
     event = db.get(SecurityEvent, event_id)
 

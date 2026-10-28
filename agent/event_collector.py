@@ -5,7 +5,7 @@ from datetime import timezone
 
 import win32evtlog
 
-# Support both direct execution and package imports.
+# Support direct execution and package imports.
 if __package__:
     from .log_state import validate_checkpoint
 else:
@@ -43,12 +43,43 @@ def collect_application_events(last_record_number=None, max_records=100):
 
         newest = oldest + total - 1
 
-        # Stop if the checkpoint falls outside the available log.
-        validate_checkpoint(
-            last_record_number,
-            oldest,
-            newest,
-        )
+        # A checkpoint ahead of the log may indicate a reset.
+        # Preserve the existing safety check for this case.
+        if (
+            last_record_number is not None
+            and last_record_number > newest
+        ):
+            validate_checkpoint(
+                last_record_number,
+                oldest,
+                newest,
+            )
+
+        # Automatically recover when older records
+        # have been overwritten by Windows.
+        if (
+            last_record_number is not None
+            and last_record_number < oldest - 1
+        ):
+            missing_records = (
+                oldest - last_record_number - 1
+            )
+
+            print(
+                "WARNING: Windows Application log has "
+                f"overwritten {missing_records} record(s). "
+                "These records are no longer available.",
+                flush=True,
+            )
+
+            print(
+                f"Recovering collection from record {oldest}.",
+                flush=True,
+            )
+
+            # Resume immediately before the first
+            # record that is still available.
+            last_record_number = oldest - 1
 
         if last_record_number is None:
             start = oldest
@@ -94,8 +125,7 @@ def collect_application_events(last_record_number=None, max_records=100):
                         record.EventType
                     ]
 
-                    # Windows provides a local-time timestamp.
-                    # Convert it into timezone-aware UTC.
+                    # Convert Windows event time to UTC.
                     occurred_at = (
                         record.TimeGenerated
                         .astimezone(timezone.utc)

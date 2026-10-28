@@ -1,7 +1,7 @@
 
-"""API routes for security event collection."""
+"""API routes for security event collection and automatic detection."""
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -19,9 +19,12 @@ from sqlalchemy.orm import Session
 from app.database.session import get_db
 from app.models.endpoint import Endpoint
 from app.models.security_event import SecurityEvent
+from app.services.detection_service import evaluate_endpoint_events
 
 
 router = APIRouter(prefix="/events", tags=["Security Events"])
+
+DETECTION_WINDOW_MINUTES = 5
 
 
 class EventCreate(BaseModel):
@@ -63,14 +66,14 @@ class EventCreate(BaseModel):
         max_length=4096,
     )
 
-    # Original time of the event on the monitored computer.
+    # Original time the event occurred on the endpoint.
     # Optional for compatibility with older agents.
     occurred_at: datetime | None = None
 
     @field_validator("occurred_at")
     @classmethod
     def validate_occurrence_time(cls, value):
-        """Require timezone-aware event timestamps."""
+        """Require timezone-aware occurrence timestamps."""
 
         if value is not None:
             if (
@@ -104,12 +107,12 @@ class EventRead(EventCreate):
 
     id: int
 
-    # Time when the backend stored the event.
+    # Time when Archangel stored the event.
     timestamp: datetime
 
 
 def find_existing_event(db: Session, event: EventCreate):
-    """Find an existing Windows event by its unique identity."""
+    """Find a previously stored Windows event."""
 
     if (
         event.log_name is None
@@ -126,6 +129,29 @@ def find_existing_event(db: Session, event: EventCreate):
     return db.scalar(statement)
 
 
+def should_evaluate_detection(
+    event: EventCreate,
+    now: datetime,
+) -> bool:
+    """Determine whether an incoming event needs evaluation.
+
+    Only newly received application errors with an original
+    occurrence timestamp inside the detection window qualify.
+    """
+
+    if event.event_type != "application_error":
+        return False
+
+    if event.occurred_at is None:
+        return False
+
+    window_start = now - timedelta(
+        minutes=DETECTION_WINDOW_MINUTES
+    )
+
+    return window_start <= event.occurred_at <= now
+
+
 @router.post(
     "",
     response_model=EventRead,
@@ -136,7 +162,11 @@ def create_event(
     response: Response,
     db: Session = Depends(get_db),
 ):
-    """Store security events without duplicating records."""
+    """Store an event and evaluate applicable detection rules.
+
+    The event and any generated alert are committed together.
+    Duplicate Windows records are returned without reprocessing.
+    """
 
     endpoint = db.get(Endpoint, event.endpoint_id)
 
@@ -156,12 +186,28 @@ def create_event(
 
     try:
         db.add(new_event)
+
+        # Make the new event visible to the detection query
+        # before committing the database transaction.
+        db.flush()
+
+        now = datetime.now(timezone.utc)
+
+        if should_evaluate_detection(event, now):
+            evaluate_endpoint_events(
+                db=db,
+                endpoint_id=event.endpoint_id,
+                now=now,
+                window_minutes=DETECTION_WINDOW_MINUTES,
+            )
+
+        # Commit the event and any alert together.
         db.commit()
 
     except IntegrityError:
         db.rollback()
 
-        # Another request may have stored the same record.
+        # Another request may have inserted this event first.
         existing_event = find_existing_event(db, event)
 
         if existing_event is not None:
@@ -172,6 +218,11 @@ def create_event(
             status_code=409,
             detail="Database constraint conflict",
         )
+
+    except Exception:
+        # Do not leave a partially completed transaction.
+        db.rollback()
+        raise
 
     db.refresh(new_event)
 
